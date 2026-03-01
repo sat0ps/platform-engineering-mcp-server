@@ -21,41 +21,13 @@ This MCP server solves that by providing a **contract between AI agents and the 
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────┐
-│                  AI Agent (Claude Code)           │
-│                                                   │
-│  ┌──────────┐  ┌──────────┐  ┌───────────────┐  │
-│  │ agents.md│  │  Skills  │  │ Instructions  │  │
-│  │          │  │          │  │               │  │
-│  │ behaviour│  │ repeatable│  │ "what good    │  │
-│  │ rules    │  │ workflows│  │  looks like"  │  │
-│  └────┬─────┘  └────┬─────┘  └──────┬────────┘  │
-│       │              │               │            │
-│       └──────────────┼───────────────┘            │
-│                      │                            │
-│              MCP Protocol (stdio)                 │
-│                      │                            │
-└──────────────────────┼────────────────────────────┘
-                       │
-        ┌──────────────┼──────────────┐
-        │    MCP Server (this repo)   │
-        │                             │
-        │  ┌─────────────────────┐    │
-        │  │ Tool: cluster_health│    │
-        │  │ Tool: compliance    │    │
-        │  │ Tool: terraform     │    │
-        │  │ Tool: incident      │    │
-        │  │ Tool: inventory     │    │
-        │  └─────────┬───────────┘    │
-        │            │                │
-        └────────────┼────────────────┘
-                     │
-    ┌────────────────┼────────────────────┐
-    │                │                    │
-    ▼                ▼                    ▼
-Kubernetes API   Azure Resource Graph   Datadog API
-```
+![Architecture Overview](diagrams/01-architecture-overview.png)
+
+**How it fits together:**
+- **AI Agent** reads `agents.md` for behaviour rules, `skills/` for repeatable workflows, and `instructions/` for platform standards
+- **MCP Server** provides tools as structured contracts over JSON-RPC 2.0 (stdio transport)
+- **Tools** return only actionable data — not raw kubectl dumps — keeping the agent's context window lean
+- **Backends** are where the real infrastructure lives (Kubernetes, Azure, Datadog, GitHub)
 
 ---
 
@@ -89,11 +61,11 @@ Add to your `.claude/mcp.json`:
 
 ### 3. Test it
 
-Send a JSON-RPC message to stdin:
-
 ```bash
-echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"test"}}}' | python3 mcp_server.py
+python3 test_tools.py
 ```
+
+All 8 tests should pass.
 
 ---
 
@@ -107,44 +79,54 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"nam
 | `investigate_incident` | Incident signal correlation | During P1/P2 incident response |
 | `query_infrastructure` | Platform inventory queries | Understanding the landscape |
 
-### Example: Check Cluster Health
+---
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "tools/call",
-  "params": {
-    "name": "check_cluster_health",
-    "arguments": {
-      "cluster_name": "prod-uksouth-001",
-      "include_events": true
-    }
-  }
-}
-```
+## How AI Agents Use This Server
 
-Returns a structured health report with score, severity, node status, pod health, and actionable recommendations — not raw kubectl JSON.
+### MCP Protocol Flow
 
-### Example: Validate Policy Compliance
+![MCP Protocol Flow](diagrams/02-mcp-protocol-flow.png)
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 3,
-  "method": "tools/call",
-  "params": {
-    "name": "validate_policy_compliance",
-    "arguments": {
-      "resource_type": "deployment",
-      "resource_manifest": "image: nginx:latest\nprivileged: true",
-      "policy_set": "restricted"
-    }
-  }
-}
-```
+The agent initialises a connection, discovers available tools, then calls them with structured arguments. The server returns only actionable data — health scores, violations, recommendations — not raw infrastructure dumps.
 
-Returns pass/fail per policy with remediation guidance for each violation.
+### Agent Configuration
+
+![Agent Config Relationship](diagrams/05-agent-config-relationship.png)
+
+Three configuration layers control agent behaviour:
+- **`agents.md`** — WHO the agent is, WHAT it can do, HOW it should behave, and what it should NOT do
+- **`skills/`** — Repeatable step-by-step procedures (HOW to do a task)
+- **`instructions/`** — Platform standards and reference material (WHAT good looks like)
+
+Skills and instructions are separate because you can update standards without changing workflows.
+
+---
+
+## Workflow Examples
+
+### Incident Response
+
+![Incident Response Flow](diagrams/03-incident-response-flow.png)
+
+When a P1 is raised, the agent follows the Incident Response Triage skill: correlate deployment history, alert patterns, and config changes into a unified timeline, then present hypotheses ranked by confidence with copy-paste investigation commands.
+
+### Policy Compliance Gate
+
+![Policy Compliance Gate](diagrams/04-policy-compliance-gate.png)
+
+Before any Kubernetes manifest is applied, the agent validates it against Kyverno-style policies. Critical violations block deployment. High violations warn. The agent provides remediation guidance for every finding.
+
+### Terraform PR Review
+
+![Terraform PR Review](diagrams/06-terraform-pr-review.png)
+
+When a Terraform PR is opened, the agent reads the review skill, loads the terraform-standards instruction, then calls the analysis tool. Modules scoring below 75 get change requests with specific fixes. Above 75 gets approved.
+
+### Sub-Agent Delegation
+
+![Sub-Agent Delegation](diagrams/07-sub-agent-delegation.png)
+
+For complex investigations spanning multiple tools, work is delegated to sub-agents. Each gets a clean context window with only the data it needs. The orchestrator synthesises findings. This prevents context bloat and hallucination from information overload.
 
 ---
 
@@ -166,16 +148,10 @@ Returns pass/fail per policy with remediation guidance for each violation.
 ├── instructions/
 │   ├── terraform-standards.md # What good Terraform looks like
 │   └── kubernetes-standards.md# Deployment requirements
+├── diagrams/                  # Architecture and workflow diagrams
+├── test_tools.py              # Test suite — run to verify
 └── README.md
 ```
-
-### Key Directories
-
-- **`.claude/agents.md`** — Defines how AI agents should behave when using this server. Includes guardrails, communication style, and anti-patterns.
-
-- **`skills/`** — Repeatable workflows for common tasks (deploy health check, pre-merge review, incident triage). Agents reference these instead of figuring out the process from scratch each time — this keeps context windows small and outputs consistent.
-
-- **`instructions/`** — Platform standards that agents must follow. Includes "what good looks like" and "what bad looks like" examples for Terraform and Kubernetes. Agents read these before writing any infrastructure code.
 
 ---
 
@@ -220,7 +196,7 @@ An agent doing a Terraform review reads the **skill** for the review process, th
    - Add the tool schema to the `TOOLS` list
    - Add the handler to `TOOL_HANDLERS`
 3. Add a corresponding skill in `skills/SKILL.md`
-4. Test with a manual JSON-RPC call
+4. Test with `python3 test_tools.py`
 
 ### Connecting to Real Backends
 

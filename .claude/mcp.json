@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "platform-engineering": {
+      "command": "python3",
+      "args": ["mcp_server.py"],
+      "cwd": ".",
+      "env": {
+        "KUBECONFIG": "${HOME}/.kube/config",
+        "AZURE_SUBSCRIPTION_ID": "",
+        "DATADOG_API_KEY": "",
+        "DATADOG_APP_KEY": ""
+      }
+    }
+  }
+}
